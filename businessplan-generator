@@ -1,0 +1,1274 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, getDoc, setDoc } from 'firebase/firestore';
+
+// Hoofdcomponent van de applicatie
+const App = () => {
+  // Staat om de huidige stap van de generator bij te houden
+  const [currentStep, setCurrentStep] = useState(0);
+  // Staat om alle ingevoerde gegevens op te slaan
+  const [planData, setPlanData] = useState({
+    ideeEnVisie: {},
+    marktanalyse: {},
+    productEnDiensten: {},
+    marketingEnVerkoop: {},
+    managementTeam: {},
+    financieelPlan: {},
+    uitvoeringEnTijdlijn: {},
+  });
+  // Staat voor de gegenereerde samenvatting (voor de laatste stap)
+  const [generatedSummary, setGeneratedSummary] = useState('');
+  // Staat voor laadstatus tijdens het genereren van de samenvatting
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  // Staat voor de Firebase auth status
+  const [isAuthReady, setIsAuthReady] = useState(false);
+  // Staat voor de gebruikers ID
+  const [userId, setUserId] = useState(null);
+  // Staat voor de Firestore database instantie
+  const [db, setDb] = useState(null);
+  // Staat voor de Firebase auth instantie
+  const [auth, setAuth] = useState(null);
+  // Staat om de download/bericht modal te tonen
+  const [showModal, setShowModal] = useState(false);
+  // Staat voor de modal boodschap
+  const [modalMessage, setModalMessage] = useState('');
+  // Nieuwe staat voor de initiële pitchtekst van de gebruiker
+  const [pitchText, setPitchText] = useState('');
+  // Nieuwe laadstatus voor het genereren van het volledige plan
+  const [generatingPlan, setGeneratingPlan] = useState(false);
+  // Nieuwe staat voor de landingspagina inhoud
+  const [landingPageContent, setLandingPageContent] = useState({});
+  // Nieuwe laadstatus voor het genereren van de landingspagina
+  const [generatingLandingPage, setGeneratingLandingPage] = useState(false);
+
+  // Stappen van het businessplan
+  const steps = [
+    { name: 'Jouw Pitch', component: PitchInputStep, key: 'userPitch' },
+    { name: 'Jouw Idee & Visie', component: IdeeEnVisieStep, key: 'ideeEnVisie' },
+    { name: 'Marktanalyse', component: MarktanalyseStep, key: 'marktanalyse' },
+    { name: 'Product & Diensten', component: ProductEnDienstenStep, key: 'productEnDiensten' },
+    { name: 'Marketing & Verkoop', component: MarketingEnVerkoopStep, key: 'marketingEnVerkoop' },
+    { name: 'Managementteam', component: ManagementTeamStep, key: 'managementTeam' },
+    { name: 'Financieel Plan', component: FinancieelPlanStep, key: 'financieelPlan' },
+    { name: 'Uitvoering & Tijdlijn', component: UitvoeringEnTijdlijnStep, key: 'uitvoeringEnTijdlijn' },
+    { name: 'Jouw Businessplan', component: PlanOverzichtStep, key: 'planOverzicht' },
+    { name: 'Landingspagina Inhoud', component: LandingPageGeneratorStep, key: 'landingPageContent' },
+    { name: 'Gegenereerde Landingspagina', component: GeneratedLandingPageStep, key: 'generatedLandingPage' }, // Nieuwe laatste stap
+  ];
+
+  // Effect voor Firebase initialisatie en authenticatie
+  useEffect(() => {
+    const initializeFirebase = async () => {
+      // Haal Firebase configuratie en app ID op uit globale variabelen
+      const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+      const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+      if (Object.keys(firebaseConfig).length === 0) {
+        console.error("Firebase config is niet beschikbaar.");
+        return;
+      }
+
+      // Initialiseer Firebase app en services
+      const app = initializeApp(firebaseConfig);
+      const currentAuth = getAuth(app);
+      const currentDb = getFirestore(app);
+
+      setAuth(currentAuth);
+      setDb(currentDb);
+
+      // Authenticeer de gebruiker en stel de gebruikers-ID in
+      onAuthStateChanged(currentAuth, async (user) => {
+        if (!user) {
+          try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(currentAuth, __initial_auth_token);
+            } else {
+              await signInAnonymously(currentAuth);
+            }
+          } catch (error) {
+            console.error("Fout bij anoniem inloggen of met custom token:", error);
+          }
+        }
+        setUserId(currentAuth.currentUser?.uid || crypto.randomUUID());
+        setIsAuthReady(true);
+      });
+    };
+
+    initializeFirebase();
+  }, []); // Lege array zorgt ervoor dat dit effect slechts één keer wordt uitgevoerd bij het mounten
+
+  // Effect om gegevens uit Firestore te laden wanneer de authenticatie gereed is
+  useEffect(() => {
+    const loadPlanData = async () => {
+      if (isAuthReady && userId && db) {
+        try {
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+          const docRef = doc(db, `artifacts/${appId}/users/${userId}/businessPlans`, 'myBusinessPlan');
+          const docSnap = await getDoc(docRef);
+
+          if (docSnap.exists()) {
+            const loadedData = docSnap.data();
+            setPlanData(loadedData.planData || {});
+            setPitchText(loadedData.pitchText || '');
+            setGeneratedSummary(loadedData.generatedSummary || '');
+            setLandingPageContent(loadedData.landingPageContent || {}); // Laad landingspagina inhoud
+            setModalMessage("Jouw eerder opgeslagen businessplan en landingspagina-inhoud zijn geladen!");
+            setShowModal(true);
+          } else {
+            console.log("Geen opgeslagen businessplan gevonden voor deze gebruiker.");
+          }
+        } catch (error) {
+          console.error("Fout bij het laden van het businessplan:", error);
+          setModalMessage("Fout bij het laden van jouw businessplan. Controleer de console voor details.");
+          setShowModal(true);
+        }
+      }
+    };
+    // Zorg ervoor dat het laden pas gebeurt nadat Firebase volledig geïnitialiseerd is en userId beschikbaar is.
+    if (isAuthReady && userId && db) {
+      loadPlanData();
+    }
+  }, [isAuthReady, userId, db]); // Herlaad wanneer auth gereed is, userId of db verandert
+
+  // Functie om gegevens in Firestore op te slaan
+  const savePlanData = async () => {
+    if (db && userId && isAuthReady) {
+      try {
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const docRef = doc(db, `artifacts/${appId}/users/${userId}/businessPlans`, 'myBusinessPlan');
+        // Sla alle relevante statussen op
+        await setDoc(docRef, {
+          planData: planData,
+          pitchText: pitchText,
+          generatedSummary: generatedSummary,
+          landingPageContent: landingPageContent // Sla landingspagina inhoud op
+        }, { merge: true });
+        // Meldingen voor elke opslag kunnen overweldigend zijn, dus deze zijn uitgeschakeld.
+        // setModalMessage("Jouw businessplan is succesvol opgeslagen!");
+        // setShowModal(true);
+      } catch (error) {
+        console.error("Fout bij het opslaan van het businessplan:", error);
+        setModalMessage("Fout bij het opslaan van jouw businessplan. Controleer de console voor details.");
+        setShowModal(true);
+      }
+    } else {
+      console.warn("Niet klaar om op te slaan: db, userId of isAuthReady is niet beschikbaar.");
+    }
+  };
+
+  // Functie om het volledige businessplan te genereren op basis van de pitch
+  const generateFullBusinessPlan = async () => {
+    if (!pitchText.trim()) {
+      setModalMessage("Voer alsjeblieft je bedrijfspitch in voordat je genereert.");
+      setShowModal(true);
+      return;
+    }
+
+    setGeneratingPlan(true);
+    setModalMessage("Jouw businessplan wordt gegenereerd. Dit kan even duren...");
+    setShowModal(true);
+
+    const prompt = `Genereer een gedetailleerd businessplan op basis van de volgende bedrijfspitch. Het plan moet de volgende secties en velden bevatten, en elke sectie moet een object zijn met de gespecificeerde velden. Elk veld moet een string zijn, zelfs als het getallen bevat.
+    
+    1.  **Jouw Idee & Visie**:
+        - ideeInEenZin (één zin)
+        - probleemOplossing
+        - idealeKlant
+        - missieVisie
+    2.  **Marktanalyse**:
+        - concurrenten
+        - sterkeZwakkePuntenConc
+        - markttrendsGroei
+        - marktOmvang
+    3.  **Product & Diensten**:
+        - productDienstBeschrijving
+        - uniekAanbod
+        - levering
+    4.  **Marketing & Verkoop**:
+        - marketingkanalen
+        - prijsstrategie
+        - verkoopproces
+    5.  **Managementteam**:
+        - teamleden
+        - ontbrekendeExpertise
+    6.  **Financieel Plan**:
+        - opstartkosten (inclusief valuta, bijv. "€10.000")
+        - inkomstenUitgaven (voorbeeld: "Verwachte omzet jaar 1: €50.000, jaar 2: €120.000. Verwachte uitgaven jaar 1: €30.000, jaar 2: €60.000.")
+        - financiering
+        - winstgevendheid (voorbeeld: "Winstgevendheid verwacht binnen 18 maanden.")
+    7.  **Uitvoering & Tijdlijn**:
+        - mijlpalen
+        - risicos
+
+    De output moet een JSON-object zijn dat strikt voldoet aan het volgende schema. Antwoord uitsluitend met de JSON, zonder extra tekst of markdown-notatie buiten de JSON.
+
+    Bedrijfspitch: "${pitchText}"
+
+    Antwoord in het Nederlands.
+    `;
+
+    // Defineer het JSON-schema voor de AI-respons
+    const responseSchema = {
+      type: "OBJECT",
+      properties: {
+        ideeEnVisie: {
+          type: "OBJECT",
+          properties: {
+            ideeInEenZin: { type: "STRING" },
+            probleemOplossing: { type: "STRING" },
+            idealeKlant: { type: "STRING" },
+            missieVisie: { type: "STRING" }
+          },
+          propertyOrdering: ["ideeInEenZin", "probleemOplossing", "idealeKlant", "missieVisie"]
+        },
+        marktanalyse: {
+          type: "OBJECT",
+          properties: {
+            concurrenten: { type: "STRING" },
+            sterkeZwakkePuntenConc: { type: "STRING" },
+            markttrendsGroei: { type: "STRING" },
+            marktOmvang: { type: "STRING" }
+          },
+          propertyOrdering: ["concurrenten", "sterkeZwakkePuntenConc", "markttrendsGroei", "marktOmvang"]
+        },
+        productEnDiensten: {
+          type: "OBJECT",
+          properties: {
+            productDienstBeschrijving: { type: "STRING" },
+            uniekAanbod: { type: "STRING" },
+            levering: { type: "STRING" }
+          },
+          propertyOrdering: ["productDienstBeschrijving", "uniekAanbod", "levering"]
+        },
+        marketingEnVerkoop: {
+          type: "OBJECT",
+          properties: {
+            marketingkanalen: { type: "STRING" },
+            prijsstrategie: { type: "STRING" },
+            verkoopproces: { type: "STRING" }
+          },
+          propertyOrdering: ["marketingkanalen", "prijsstrategie", "verkoopproces"]
+        },
+        managementTeam: {
+          type: "OBJECT",
+          properties: {
+            teamleden: { type: "STRING" },
+            ontbrekendeExpertise: { type: "STRING" }
+          },
+          propertyOrdering: ["teamleden", "ontbrekendeExpertise"]
+        },
+        financieelPlan: {
+          type: "OBJECT",
+          properties: {
+            opstartkosten: { type: "STRING" },
+            inkomstenUitgaven: { type: "STRING" },
+            financiering: { type: "STRING" },
+            winstgevendheid: { type: "STRING" }
+          },
+          propertyOrdering: ["opstartkosten", "inkomstenUitgaven", "financiering", "winstgevendheid"]
+        },
+        uitvoeringEnTijdlijn: {
+          type: "OBJECT",
+          properties: {
+            mijlpalen: { type: "STRING" },
+            risicos: { type: "STRING" }
+          },
+          propertyOrdering: ["mijlpalen", "risicos"]
+        }
+      },
+      propertyOrdering: [
+        "ideeEnVisie", "marktanalyse", "productEnDiensten",
+        "marketingEnVerkoop", "managementTeam", "financieelPlan",
+        "uitvoeringEnTijdlijn"
+      ]
+    };
+
+    let chatHistory = [];
+    chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+    const payload = {
+      contents: chatHistory,
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: responseSchema
+      }
+    };
+    const apiKey = ""; // Canvas vult de API-sleutel automatisch in
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const result = await response.json();
+
+      if (result.candidates && result.candidates.length > 0 &&
+          result.candidates[0].content && result.candidates[0].content.parts &&
+          result.candidates[0].content.parts.length > 0) {
+        const jsonText = result.candidates[0].content.parts[0].text;
+        const parsedPlan = JSON.parse(jsonText);
+        setPlanData(parsedPlan); // Vul de planData met de AI-generatie
+        setModalMessage("Jouw businessplan is succesvol gegenereerd!");
+        setShowModal(true);
+        setCurrentStep(1); // Ga naar de eerste inhoudelijke stap (Idee & Visie)
+      } else {
+        console.error("Fout bij het genereren van het volledige businessplan: Ongeldige responsstructuur", result);
+        setModalMessage("Kon het businessplan niet genereren. Probeer het opnieuw of vul handmatig in.");
+        setShowModal(true);
+      }
+    } catch (error) {
+      console.error("Fout bij het oproepen van de Gemini API voor volledig plan:", error);
+      setModalMessage("Er is een fout opgetreden bij het genereren van het businessplan. Controleer je netwerkverbinding.");
+      setShowModal(true);
+    } finally {
+      setGeneratingPlan(false);
+    }
+  };
+
+  // Functie om de samenvatting te genereren met de Gemini API (gebruikt op de laatste stap)
+  const generateBusinessPlanSummary = async () => {
+    setLoadingSummary(true);
+    setGeneratedSummary(''); // Reset samenvatting
+
+    // Formatteer de planData voor de prompt
+    const promptData = Object.entries(planData)
+      .map(([sectionKey, sectionData]) => {
+        const sectionTitle = steps.find(s => s.key === sectionKey)?.name || sectionKey;
+        const formattedSectionData = Object.entries(sectionData)
+          .map(([key, value]) => `${key.replace(/([A-Z])/g, ' $1').trim()}: ${value}`)
+          .join('\n');
+        return `\n${sectionTitle}:\n${formattedSectionData}`;
+      })
+      .join('\n\n');
+
+    const prompt = `Genereer een beknopte en professionele samenvatting van het volgende businessplan. Focus op de kernpunten van elk onderdeel:
+    ${promptData}
+
+    Schrijf het in het Nederlands.`;
+
+    let chatHistory = [];
+    chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+    const payload = { contents: chatHistory };
+    const apiKey = ""; // Canvas vult de API-sleutel automatisch in
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const result = await response.json();
+
+      if (result.candidates && result.candidates.length > 0 &&
+          result.candidates[0].content && result.candidates[0].content.parts &&
+          result.candidates[0].content.parts.length > 0) {
+        const text = result.candidates[0].content.parts[0].text;
+        setGeneratedSummary(text);
+      } else {
+        console.error("Fout bij het genereren van de samenvatting: Ongeldige responsstructuur", result);
+        setGeneratedSummary("Kon de samenvatting niet genereren. Probeer het opnieuw of vul handmatig in.");
+      }
+    } catch (error) {
+      console.error("Fout bij het oproepen van de Gemini API:", error);
+      setGeneratedSummary("Er is een fout opgetreden bij het genereren van de samenvatting. Controleer je netwerkverbinding.");
+    } finally {
+      setLoadingSummary(false);
+    }
+  };
+
+  // Functie om de landingspagina-inhoud te genereren
+  const generateLandingPageContent = async () => {
+    setGeneratingLandingPage(true);
+    setModalMessage("Jouw landingspagina-inhoud wordt gegenereerd. Dit kan even duren...");
+    setShowModal(true);
+
+    // Formatteer de planData voor de prompt
+    const planDetails = Object.entries(planData)
+      .map(([sectionKey, sectionData]) => {
+        const sectionTitle = steps.find(s => s.key === sectionKey)?.name || sectionKey;
+        const formattedSectionData = Object.entries(sectionData)
+          .map(([key, value]) => `${key.replace(/([A-Z])/g, ' $1').trim()}: ${value}`)
+          .join('\n');
+        return `\n${sectionTitle}:\n${formattedSectionData}`;
+      })
+      .join('\n\n');
+
+    const prompt = `Genereer inhoud voor een landingspagina op basis van het volgende businessplan. Beantwoord strikt de volgende 9 vragen in concrete en rakende taal. De output moet een JSON-object zijn dat strikt voldoet aan het volgende schema. Antwoord uitsluitend met de JSON, zonder extra tekst of markdown-notatie buiten de JSON.
+
+    Vragen voor de landingspagina:
+    1.  Bijdehante Belofte: Wat beloof je me? (De titel op je website)
+    2.  Concrete Uitleg: Wat houdt het precies in? (De tagline onder je titel)
+    3.  Is dit uniek?: Is dit anders dan de rest?
+    4.  Is dit simpel?: Snap ik dit?
+    5.  Is dit veilig?: Word ik niet genaaid/loop ik geen risico?
+    6.  Pijn: Snappen ze waar ik gefrustreerd over ben?
+    7.  Plezier: Snappen ze waar ik naar verlang?
+    8.  Principes: Waar staat dit bedrijf voor en kan ik daar mee verbinden?
+    9.  Actie: Wat willen ze dat ik nu ga doen?
+
+    Businessplan gegevens:
+    ${planDetails}
+
+    Antwoord in het Nederlands.
+    `;
+
+    const responseSchema = {
+      type: "OBJECT",
+      properties: {
+        bijdehanteBelofte: { type: "STRING" },
+        concreteUitleg: { type: "STRING" },
+        isDitUniek: { type: "STRING" },
+        isDitSimpel: { type: "STRING" },
+        isDitVeilig: { type: "STRING" },
+        pijn: { type: "STRING" },
+        plezier: { type: "STRING" },
+        principes: { type: "STRING" },
+        actie: { type: "STRING" }
+      },
+      propertyOrdering: [
+        "bijdehanteBelofte", "concreteUitleg", "isDitUniek", "isDitSimpel",
+        "isDitVeilig", "pijn", "plezier", "principes", "actie"
+      ]
+    };
+
+    let chatHistory = [];
+    chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+    const payload = {
+      contents: chatHistory,
+      generationConfig: {
+        responseMimeType: "application/json",
+        responseSchema: responseSchema
+      }
+    };
+    const apiKey = "";
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const result = await response.json();
+
+      if (result.candidates && result.candidates.length > 0 &&
+          result.candidates[0].content && result.candidates[0].content.parts &&
+          result.candidates[0].content.parts.length > 0) {
+        const jsonText = result.candidates[0].content.parts[0].text;
+        const parsedContent = JSON.parse(jsonText);
+        setLandingPageContent(parsedContent);
+        setModalMessage("De inhoud voor jouw landingspagina is succesvol gegenereerd!");
+        setShowModal(true);
+      } else {
+        console.error("Fout bij het genereren van landingspagina inhoud: Ongeldige responsstructuur", result);
+        setModalMessage("Kon de landingspagina inhoud niet genereren. Probeer het opnieuw.");
+        setShowModal(true);
+      }
+    } catch (error) {
+      console.error("Fout bij het oproepen van de Gemini API voor landingspagina:", error);
+      setModalMessage("Er is een fout opgetreden bij het genereren van de landingspagina. Controleer je netwerkverbinding.");
+      setShowModal(true);
+    } finally {
+      setGeneratingLandingPage(false);
+    }
+  };
+
+  // Functie om naar de volgende stap te gaan
+  const nextStep = () => {
+    if (currentStep === 0) { // Als op de pitch stap
+      generateFullBusinessPlan(); // Trigger volledige plan generatie
+    } else if (currentStep < steps.length - 1) {
+      setCurrentStep(currentStep + 1);
+      savePlanData(); // Sla op bij stapwijziging
+    }
+  };
+
+  // Functie om terug te gaan naar de vorige stap
+  const prevStep = () => {
+    if (currentStep > 0) {
+      setCurrentStep(currentStep - 1);
+      savePlanData(); // Sla op bij stapwijziging
+    }
+  };
+
+  // Functie om gegevens voor een specifieke stap bij te werken
+  const updatePlanData = (key, data) => {
+    setPlanData(prevData => ({
+      ...prevData,
+      [key]: { ...prevData[key], ...data },
+    }));
+  };
+
+  // De huidige stap component renderen
+  const CurrentStepComponent = steps[currentStep].component;
+  const currentStepKey = steps[currentStep].key;
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4 font-inter">
+      <div className="bg-white rounded-xl shadow-2xl p-8 w-full max-w-4xl border border-gray-200">
+        <h1 className="text-3xl font-bold text-gray-800 text-center mb-6">Businessplan Generator</h1>
+
+        {/* Stapnavigatie / Progressie */}
+        <div className="mb-8">
+          <div className="flex justify-between text-sm text-gray-600 mb-2">
+            {steps.map((step, index) => (
+              <span
+                key={index}
+                className={`flex-1 text-center py-2 rounded-lg transition-all duration-300 ${
+                  index === currentStep
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : index < currentStep
+                      ? 'bg-blue-200 text-blue-800'
+                      : 'bg-gray-200 text-gray-700'
+                }`}
+              >
+                {index + 1}. {step.name}
+              </span>
+            ))}
+          </div>
+          <div className="w-full bg-gray-200 rounded-full h-2.5">
+            <div
+              className="bg-blue-600 h-2.5 rounded-full transition-all duration-500"
+              style={{ width: `${((currentStep + 1) / steps.length) * 100}%` }}
+            ></div>
+          </div>
+        </div>
+
+        {/* Huidige stap component */}
+        <div className="min-h-[300px] mb-8">
+          <CurrentStepComponent
+            // Geef specifieke gegevens door afhankelijk van de stap
+            data={
+              currentStepKey === 'userPitch'
+                ? { pitchText: pitchText }
+                : currentStepKey === 'landingPageContent'
+                  ? landingPageContent
+                  : currentStepKey === 'generatedLandingPage'
+                    ? landingPageContent
+                    : planData[currentStepKey]
+            }
+            onUpdate={(data) => {
+              if (currentStepKey === 'userPitch') {
+                setPitchText(data.pitchText);
+              } else if (currentStepKey === 'landingPageContent') {
+                setLandingPageContent(data);
+              } else {
+                updatePlanData(currentStepKey, data);
+              }
+            }}
+            planData={planData} // Geef alle planData door voor de samenvattingstap
+            generatedSummary={generatedSummary}
+            setGeneratedSummary={setGeneratedSummary}
+            generateBusinessPlanSummary={generateBusinessPlanSummary} // Nog steeds gebruikt voor de uiteindelijke samenvatting
+            loadingSummary={loadingSummary}
+            userId={userId}
+            isAuthReady={isAuthReady}
+            generateFullBusinessPlan={generateFullBusinessPlan} // Geef de nieuwe functie door aan de PitchInputStep
+            generatingPlan={generatingPlan} // Geef de nieuwe laadstatus door
+            generateLandingPageContent={generateLandingPageContent} // Geef de nieuwe functie door aan de LandingPageGeneratorStep
+            generatingLandingPage={generatingLandingPage} // Geef de nieuwe laadstatus door
+            setModalMessage={setModalMessage} // Geef door aan de GeneratedLandingPageStep
+            setShowModal={setShowModal} // Geef door aan de GeneratedLandingPageStep
+          />
+        </div>
+
+        {/* Navigatieknoppen */}
+        <div className="flex justify-between gap-4">
+          {currentStep > 0 && (
+            <button
+              onClick={prevStep}
+              className="px-6 py-3 bg-gray-600 text-white rounded-lg shadow-md hover:bg-gray-700 transition-colors duration-300 flex-1 font-semibold"
+              disabled={generatingPlan || generatingLandingPage} // Schakel uit tijdens het genereren
+            >
+              Vorige
+            </button>
+          )}
+          {currentStep < steps.length - 1 && (
+            <button
+              onClick={nextStep}
+              className={`px-6 py-3 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 transition-colors duration-300 ${currentStep === 0 ? 'flex-grow' : 'flex-1'} font-semibold`}
+              disabled={generatingPlan || generatingLandingPage} // Schakel uit tijdens het genereren
+            >
+              {currentStep === 0 ? (generatingPlan ? 'Genereren...' : 'Genereer Plan') : 'Volgende'}
+            </button>
+          )}
+          {/* De download knop is nu verplaatst naar de GeneratedLandingPageStep */}
+        </div>
+      </div>
+
+      {/* Custom Modal Component */}
+      {showModal && (
+        <div className="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-lg p-6 shadow-xl max-w-sm w-full mx-4">
+            <h3 className="text-xl font-bold mb-4 text-gray-800">Melding</h3>
+            <p className="text-gray-700 mb-6">{modalMessage}</p>
+            <button
+              onClick={() => setShowModal(false)}
+              className="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors duration-300 font-semibold"
+            >
+              Sluiten
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// Algemene invoercomponent voor tekstvelden
+const InputField = ({ label, type = 'text', value, onChange, placeholder, rows = 1 }) => (
+  <div className="mb-4">
+    <label className="block text-gray-700 text-sm font-semibold mb-2">{label}</label>
+    {type === 'textarea' ? (
+      <textarea
+        className="shadow appearance-none border rounded-lg w-full py-3 px-4 text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200"
+        value={value || ''}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        rows={rows}
+      />
+    ) : (
+      <input
+        type={type}
+        className="shadow appearance-none border rounded-lg w-full py-3 px-4 text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200"
+        value={value || ''}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
+    )}
+  </div>
+);
+
+// Nieuwe Stap 0: Jouw Bedrijfspitch
+const PitchInputStep = ({ data, onUpdate, generateFullBusinessPlan, generatingPlan }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">Jouw Bedrijfspitch</h2>
+      <InputField
+        label="Beschrijf hier je bedrijfsidee in detail. Hoe specifieker, hoe beter!"
+        type="textarea"
+        rows={8}
+        value={data.pitchText || ''}
+        onChange={(val) => onUpdate({ pitchText: val })}
+        placeholder="Bijv. 'Ik wil een online platform bouwen dat freelance webontwikkelaars verbindt met kleine bedrijven die een website nodig hebben. Het platform biedt gestandaardiseerde projectpakketten en een ingebouwd communicatiesysteem, en garandeert snelle levertijden en betaalbare prijzen. Het lost het probleem op van kleine bedrijven die moeite hebben met het vinden van betrouwbare ontwikkelaars tegen een redelijke prijs, en ontwikkelaars die consistent werk vinden.'"
+      />
+      <div className="mt-6 text-center">
+        <button
+          onClick={generateFullBusinessPlan}
+          disabled={generatingPlan || !data.pitchText || data.pitchText.trim() === ''} // Deactiveer als pitch leeg is of als er al gegenereerd wordt
+          className="px-8 py-4 bg-blue-700 text-white rounded-xl shadow-lg hover:bg-blue-800 transition-colors duration-300 text-lg font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {generatingPlan ? 'Genereren...' : 'Genereer Businessplan'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// Stap 1: Jouw Idee & Visie
+const IdeeEnVisieStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">1. Jouw Idee & Visie</h2>
+      <InputField
+        label="Wat is je bedrijfsidee in één zin?"
+        value={data.ideeInEenZin}
+        onChange={(val) => onUpdate({ ideeInEenZin: val })}
+        placeholder="Bijv. Een mobiele app die lokale koks verbindt met hongerige klanten."
+      />
+      <InputField
+        label="Welk probleem los je op of welke behoefte vervul je?"
+        type="textarea"
+        rows={3}
+        value={data.probleemOplossing}
+        onChange={(val) => onUpdate({ probleemOplossing: val })}
+        placeholder="Beschrijf duidelijk het probleem dat je aanpakt of de onvervulde behoefte."
+      />
+      <InputField
+        label="Wie is je ideale klant?"
+        value={data.idealeKlant}
+        onChange={(val) => onUpdate({ idealeKlant: val })}
+        placeholder="Bijv. Drukke professionals die geen tijd hebben om te koken."
+      />
+      <InputField
+        label="Wat is je missie en visie?"
+        type="textarea"
+        rows={3}
+        value={data.missieVisie}
+        onChange={(val) => onUpdate({ missieVisie: val })}
+        placeholder="Bijv. Missie: Gezonde, huisgemaakte maaltijden toegankelijk maken voor iedereen. Visie: Een wereld waarin iedereen gemakkelijk toegang heeft tot voedzaam eten."
+      />
+    </div>
+  );
+};
+
+// Stap 2: Marktanalyse
+const MarktanalyseStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">2. Marktanalyse</h2>
+      <InputField
+        label="Wie zijn je belangrijkste concurrenten?"
+        type="textarea"
+        rows={2}
+        value={data.concurrenten}
+        onChange={(val) => onUpdate({ concurrenten: val })}
+        placeholder="Lijst je directe en indirecte concurrenten op."
+      />
+      <InputField
+        label="Wat zijn hun sterke en zwakke punten?"
+        type="textarea"
+        rows={3}
+        value={data.sterkeZwakkePuntenConc}
+        onChange={(val) => onUpdate({ sterkeZwakkePuntenConc: val })}
+        placeholder="Analyseer wat je concurrenten goed doen en waar ze tekortschieten."
+      />
+      <InputField
+        label="Wat zijn de markttrends en groeikansen?"
+        type="textarea"
+        rows={3}
+        value={data.markttrendsGroei}
+        onChange={(val) => onUpdate({ markttrendsGroei: val })}
+        placeholder="Denk aan technologische ontwikkelingen, veranderende consumentenvoorkeuren, etc."
+      />
+      <InputField
+        label="Wat is de omvang van je potentiële markt?"
+        value={data.marktOmvang}
+        onChange={(val) => onUpdate({ marktOmvang: val })}
+        placeholder="Schat de grootte van je doelmarkt (aantal potentiële klanten, jaarlijkse omzet)."
+      />
+    </div>
+  );
+};
+
+// Stap 3: Product & Diensten
+const ProductEnDienstenStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">3. Product & Diensten</h2>
+      <InputField
+        label="Beschrijf je producten of diensten gedetailleerd."
+        type="textarea"
+        rows={4}
+        value={data.productDienstBeschrijving}
+        onChange={(val) => onUpdate({ productDienstBeschrijving: val })}
+        placeholder="Wat bied je precies aan? Welke functies of voordelen heeft het?"
+      />
+      <InputField
+        label="Wat maakt jouw aanbod uniek?"
+        type="textarea"
+        rows={3}
+        value={data.uniekAanbod}
+        onChange={(val) => onUpdate({ uniekAanbod: val })}
+        placeholder="Wat is je unique selling proposition (USP)? Waarom kiezen klanten voor jou?"
+      />
+      <InputField
+        label="Hoe wordt je product/dienst geleverd?"
+        value={data.levering}
+        onChange={(val) => onUpdate({ levering: val })}
+        placeholder="Bijv. Fysieke winkel, online platform, abonnementsmodel, via partners."
+      />
+    </div>
+  );
+};
+
+// Stap 4: Marketing & Verkoop
+const MarketingEnVerkoopStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">4. Marketing & Verkoop</h2>
+      <InputField
+        label="Hoe ga je je ideale klanten bereiken? (Marketingkanalen)"
+        type="textarea"
+        rows={3}
+        value={data.marketingkanalen}
+        onChange={(val) => onUpdate({ marketingkanalen: val })}
+        placeholder="Bijv. Sociale media, SEO, advertenties, e-mailmarketing, mond-tot-mondreclame."
+      />
+      <InputField
+        label="Wat is je prijsstrategie?"
+        value={data.prijsstrategie}
+        onChange={(val) => onUpdate({ prijsstrategie: val })}
+        placeholder="Bijv. Concurrentiegericht, waardegebaseerd, premium, laagste prijs."
+      />
+      <InputField
+        label="Hoe ga je je producten/diensten verkopen?"
+        type="textarea"
+        rows={2}
+        value={data.verkoopproces}
+        onChange={(val) => onUpdate({ verkoopproces: val })}
+        placeholder="Beschrijf je verkooptrechter: van interesse tot aankoop."
+      />
+    </div>
+  );
+};
+
+// Stap 5: Managementteam
+const ManagementTeamStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">5. Managementteam</h2>
+      <InputField
+        label="Wie zijn de belangrijkste teamleden en wat zijn hun rollen en ervaring?"
+        type="textarea"
+        rows={4}
+        value={data.teamleden}
+        onChange={(val) => onUpdate({ teamleden: val })}
+        placeholder="Naam, rol, relevante ervaring en expertise."
+      />
+      <InputField
+        label="Welke expertise ontbreekt nog en hoe ga je dit aanvullen?"
+        type="textarea"
+        rows={3}
+        value={data.ontbrekendeExpertise}
+        onChange={(val) => onUpdate({ ontbrekendeExpertise: val })}
+        placeholder="Denk aan vaardigheden of kennis die nodig zijn voor succes, maar nog ontbreken."
+      />
+    </div>
+  );
+};
+
+// Stap 6: Financieel Plan
+const FinancieelPlanStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">6. Financieel Plan</h2>
+      <InputField
+        label="Wat zijn de verwachte opstartkosten?"
+        value={data.opstartkosten}
+        onChange={(val) => onUpdate({ opstartkosten: val })}
+        placeholder="Bijv. Registratiekosten, inventaris, marketing, apparatuur (€)"
+      />
+      <InputField
+        label="Wat zijn je verwachte inkomsten en uitgaven voor de komende 1-3 jaar?"
+        type="textarea"
+        rows={4}
+        value={data.inkomstenUitgaven}
+        onChange={(val) => onUpdate({ inkomstenUitgaven: val })}
+        placeholder="Geef een schatting van je omzet en kosten per jaar."
+      />
+      <InputField
+        label="Hoe ga je je bedrijf financieren?"
+        value={data.financiering}
+        onChange={(val) => onUpdate({ financiering: val })}
+        placeholder="Bijv. Eigen spaargeld, lening, investeerders, crowdfunding."
+      />
+      <InputField
+        label="Wanneer verwacht je winstgevend te zijn?"
+        value={data.winstgevendheid}
+        onChange={(val) => onUpdate({ winstgevendheid: val })}
+        placeholder="Bijv. Binnen 12 maanden."
+      />
+      <p className="text-sm text-gray-500 mt-2">
+        <span className="font-semibold">Disclaimer:</span> Dit is een eenvoudige schatting. Raadpleeg altijd een financiële professional voor gedetailleerd advies.
+      </p>
+    </div>
+  );
+};
+
+// Stap 7: Uitvoering & Tijdlijn
+const UitvoeringEnTijdlijnStep = ({ data, onUpdate }) => {
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">7. Uitvoering & Tijdlijn</h2>
+      <InputField
+        label="Wat zijn de belangrijkste mijlpalen voor de komende 6-12 maanden?"
+        type="textarea"
+        rows={4}
+        value={data.mijlpalen}
+        onChange={(val) => onUpdate({ mijlpalen: val })}
+        placeholder="Bijv. Bedrijfsregistratie, productlancering, eerste 100 klanten, financieringsronde."
+      />
+      <InputField
+        label="Wat zijn de potentiële risico's en hoe ga je deze aanpakken?"
+        type="textarea"
+        rows={3}
+        value={data.risicos}
+        onChange={(val) => onUpdate({ risicos: val })}
+        placeholder="Bijv. Marktrisico, financieel risico, operationeel risico. Beschrijf je mitigatieplannen."
+      />
+    </div>
+  );
+};
+
+// Stap 8: Plan Overzicht
+const PlanOverzichtStep = ({ planData, generatedSummary, setGeneratedSummary, generateBusinessPlanSummary, loadingSummary, userId, isAuthReady }) => {
+  const sections = [
+    { title: 'Jouw Idee & Visie', data: planData.ideeEnVisie },
+    { title: 'Marktanalyse', data: planData.marktanalyse },
+    { title: 'Product & Diensten', data: planData.productEnDiensten },
+    { title: 'Marketing & Verkoop', data: planData.marketingEnVerkoop },
+    { title: 'Managementteam', data: planData.managementTeam },
+    { title: 'Financieel Plan', data: planData.financieelPlan },
+    { title: 'Uitvoering & Tijdlijn', data: planData.uitvoeringEnTijdlijn },
+  ];
+
+  const renderSection = (title, data) => (
+    <div key={title} className="mb-6 p-4 border border-gray-200 rounded-lg bg-gray-50 shadow-sm">
+      <h3 className="text-xl font-semibold text-blue-700 mb-3">{title}</h3>
+      {Object.entries(data).length > 0 ? (
+        <ul className="list-disc list-inside space-y-1 text-gray-700">
+          {Object.entries(data).map(([key, value]) => (
+            // Alleen weergeven als de waarde niet leeg is
+            value && <li key={key}><span className="font-medium capitalize">{key.replace(/([A-Z])/g, ' $1').trim()}:</span> {value}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-gray-500 italic">Geen gegevens ingevoerd voor deze sectie.</p>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="text-center">
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6">Jouw Businessplan</h2>
+
+      {isAuthReady && userId && (
+        <div className="mb-6 p-3 bg-blue-100 rounded-lg text-blue-800 text-sm">
+          <p className="font-semibold">Jouw unieke gebruikers-ID:</p>
+          <p className="break-all">{userId}</p>
+          <p className="mt-1">Deze ID kan gebruikt worden om jouw plan in de toekomst te identificeren (indien opslag functionaliteit aanwezig is).</p>
+        </div>
+      )}
+
+      {/* Samenvatting sectie */}
+      <div className="mb-6 p-4 border border-blue-300 rounded-lg bg-blue-50 shadow-md">
+        <h3 className="text-xl font-semibold text-blue-700 mb-3">Samenvatting</h3>
+        {generatedSummary ? (
+          <p className="text-gray-800 whitespace-pre-wrap">{generatedSummary}</p>
+        ) : (
+          <p className="text-gray-600 italic">Klik op "Genereer Samenvatting" om een beknopte samenvatting van jouw businessplan te krijgen.</p>
+        )}
+        <button
+          onClick={generateBusinessPlanSummary}
+          disabled={loadingSummary}
+          className="mt-4 px-6 py-2 bg-blue-500 text-white rounded-lg shadow-md hover:bg-blue-600 transition-colors duration-300 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {loadingSummary ? 'Genereren...' : 'Genereer Samenvatting'}
+        </button>
+      </div>
+
+      {/* Gedetailleerde secties */}
+      <h3 className="text-2xl font-semibold text-gray-800 mb-4 text-center">Gedetailleerde Uitleg</h3>
+      {sections.map(section => renderSection(section.title, section.data))}
+    </div>
+  );
+};
+
+// Nieuwe stap: Landingspagina Inhoud Genereren
+const LandingPageGeneratorStep = ({ data, generateLandingPageContent, generatingLandingPage, planData }) => {
+  const questions = [
+    { key: 'bijdehanteBelofte', label: 'Bijdehante Belofte: Wat beloof je me? (Titel op je website)' },
+    { key: 'concreteUitleg', label: 'Concrete Uitleg: Wat houdt het precies in? (Tagline onder je titel)' },
+    { key: 'isDitUniek', label: 'Is dit uniek?: Is dit anders dan de rest?' },
+    { key: 'isDitSimpel', label: 'Is dit simpel?: Snap ik dit?' },
+    { key: 'isDitVeilig', label: 'Is dit veilig?: Word ik niet genaaid/loop ik geen risico?' },
+    { key: 'pijn', label: 'Pijn: Snappen ze waar ik gefrustreerd over ben?' },
+    { key: 'plezier', label: 'Plezier: Snappen ze waar ik naar verlang?' },
+    { key: 'principes', label: 'Principes: Waar staat dit bedrijf voor en kan ik daar mee verbinden?' },
+    { key: 'actie', label: 'Actie: Wat willen ze dat ik nu ga doen?' },
+  ];
+
+  return (
+    <div className="text-center">
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6">9. Landingspagina Inhoud Genereren</h2>
+
+      <div className="mb-6 p-4 border border-blue-300 rounded-lg bg-blue-50 shadow-md">
+        <h3 className="text-xl font-semibold text-blue-700 mb-3">Inhoud voor je Landingspagina</h3>
+        {Object.keys(data).length > 0 ? (
+          <div className="text-left">
+            {questions.map((q) => (
+              data[q.key] && (
+                <div key={q.key} className="mb-3">
+                  <p className="font-semibold text-gray-800">{q.label}</p>
+                  <p className="text-gray-700 whitespace-pre-wrap">{data[q.key]}</p>
+                </div>
+              )
+            ))}
+          </div>
+        ) : (
+          <p className="text-gray-600 italic">Klik op "Genereer Landingspagina Inhoud" om de inhoud voor je landingspagina te genereren op basis van je businessplan.</p>
+        )}
+        <button
+          onClick={generateLandingPageContent}
+          disabled={generatingLandingPage || Object.keys(planData.ideeEnVisie).length === 0} // Deactiveer als er nog geen plan is of als er al gegenereerd wordt
+          className="mt-4 px-6 py-2 bg-blue-500 text-white rounded-lg shadow-md hover:bg-blue-600 transition-colors duration-300 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {generatingLandingPage ? 'Genereren...' : 'Genereer Landingspagina Inhoud'}
+        </button>
+        {Object.keys(planData.ideeEnVisie).length === 0 && (
+          <p className="text-sm text-red-500 mt-2">Genereer eerst het businessplan op de eerste stap (Jouw Pitch) voordat je de landingspagina genereert.</p>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// Nieuwe stap: Gegenereerde Landingspagina (HTML)
+const GeneratedLandingPageStep = ({ data, setModalMessage, setShowModal }) => {
+  const landingPageContent = data || {}; // Zorg ervoor dat data altijd een object is
+
+  const downloadHtmlFile = () => {
+    if (Object.keys(landingPageContent).length === 0) {
+      setModalMessage("Er is geen landingspagina-inhoud om te downloaden. Genereer deze eerst.");
+      setShowModal(true);
+      return;
+    }
+
+    const htmlContent = `<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>${landingPageContent.bijdehanteBelofte || 'Jouw Landingspagina'}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            background-color: #f7f7f7; /* Lichtgrijs achtergrond */
+        }
+        /* Aangepaste kleuren Kitchen Republic-stijl */
+        .bg-kr-primary { background-color: #2c3e50; } /* Donkerblauw/grijs */
+        .text-kr-light { color: #ecf0f1; } /* Lichtgrijs */
+        .text-kr-accent-green { color: #27ae60; } /* Groen accent */
+        .bg-kr-accent-green { background-color: #27ae60; }
+        .text-kr-dark { color: #34495e; } /* Donkerder tekst voor lichte achtergrond */
+        .border-kr-light { border-color: #bdc3c7; } /* Lichtgrijze rand */
+        .button-primary {
+            background-color: #27ae60;
+            color: #ffffff;
+            padding: 0.75rem 2rem;
+            border-radius: 9999px; /* Volledig afgerond */
+            font-weight: 600;
+            transition: all 0.3s ease-in-out;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        }
+        .button-primary:hover {
+            background-color: #2ecc71;
+            transform: translateY(-2px);
+            box-shadow: 0 6px 8px rgba(0, 0, 0, 0.15);
+        }
+
+        /* Hero sectie met afbeelding als achtergrond */
+        .hero-section {
+            background-image: url('https://placehold.co/1920x1080/2c3e50/ecf0f1?text=Jouw+Bedrijf'); /* Placeholder afbeelding */
+            background-size: cover;
+            background-position: center;
+            position: relative;
+            min-height: 70vh; /* Minimum hoogte voor hero */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            color: #ecf0f1;
+            padding: 2rem;
+        }
+        .hero-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.4); /* Subtiele overlay */
+        }
+
+        /* Sectie styling */
+        .section-spacing {
+            padding: 4rem 1rem;
+            max-width: 1000px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .section-title {
+            font-size: 2.5rem; /* H2 grootte */
+            font-weight: 700; /* Extra bold */
+            color: #2c3e50; /* Donkerblauw/grijs */
+            margin-bottom: 2.5rem;
+            text-align: center;
+        }
+        .section-subtitle {
+            font-size: 1.5rem; /* H3 grootte */
+            font-weight: 600; /* Semi-bold */
+            color: #34495e; /* Donkerder grijs */
+            margin-bottom: 1.5rem;
+        }
+        .text-block {
+            background-color: #ffffff;
+            padding: 2.5rem;
+            border-radius: 0.75rem; /* Afgeronde hoeken */
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.05);
+            border: 1px solid #e0e0e0;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-kr-dark">
+    <div class="min-h-screen flex flex-col">
+        <!-- Header/Navigation -->
+        <header class="w-full bg-kr-primary py-4 px-6 flex flex-col sm:flex-row justify-between items-center z-10 relative shadow-lg">
+            <div class="text-2xl font-bold text-kr-accent-green mb-2 sm:mb-0">
+                Jouw Bedrijf
+            </div>
+            <nav>
+                <ul class="flex flex-wrap justify-center space-x-4 sm:space-x-6">
+                    <li><a href="#" class="text-kr-light hover:text-kr-accent-green transition-colors duration-300 text-lg">Over Ons</a></li>
+                    <li><a href="#" class="text-kr-light hover:text-kr-accent-green transition-colors duration-300 text-lg">Diensten</a></li>
+                    <li><a href="#" class="text-kr-light hover:text-kr-accent-green transition-colors duration-300 text-lg">Contact</a></li>
+                </ul>
+            </nav>
+        </header>
+
+        <!-- Hero Section -->
+        <section class="hero-section">
+            <div class="hero-overlay"></div>
+            <div class="relative z-10 max-w-4xl mx-auto">
+                <h1 class="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-white mb-4 leading-tight drop-shadow-lg">
+                    ${landingPageContent.bijdehanteBelofte || 'Jouw Geweldige Product/Dienst'}
+                </h1>
+                <p class="text-lg sm:text-xl text-kr-light mb-8 max-w-2xl mx-auto opacity-90">
+                    ${landingPageContent.concreteUitleg || 'De tagline die de essentie vangt, met impact.'}
+                </p>
+                <a href="#actie" class="button-primary">
+                    ${landingPageContent.actie || 'Ontdek Meer'}
+                </a>
+            </div>
+        </section>
+
+        <!-- Probleem (Pijn) Sectie -->
+        <section class="section-spacing">
+            <h2 class="section-title">De Uitdaging die We Oplossen</h2>
+            <div class="text-block">
+                <p class="text-lg leading-relaxed text-center">
+                    ${landingPageContent.pijn || 'Veel mensen ervaren frustratie door verouderde informatie, onverwachte kosten, of het gevoel dat ze de "echte" ervaring missen. Het kan lastig zijn betrouwbare, lokale tips te vinden te midden van commerciële praatjes. Wij begrijpen deze struggle en bieden een oplossing die deze pijnpunten aanpakt.'}
+                </p>
+            </div>
+        </section>
+
+        <!-- Oplossing (Plezier) Sectie -->
+        <section class="section-spacing bg-gray-100">
+            <h2 class="section-title">Jouw Ideale Ervaring</h2>
+            <div class="text-block">
+                <p class="text-lg leading-relaxed text-center">
+                    ${landingPageContent.plezier || 'Stel je voor: geen gedoe meer, alleen moeiteloos genieten. Wij zorgen ervoor dat je altijd de meest accurate en waardevolle informatie krijgt, zodat je volledig ontspannen en zonder zorgen kunt genieten van wat echt belangrijk is. Dit is het gemak en plezier waar je naar verlangt.'}
+                </p>
+            </div>
+        </section>
+
+        <!-- Waarom Wij/Unieke Punten Sectie -->
+        <section class="section-spacing">
+            <h2 class="section-title">Waarom Kiezen Voor Ons?</h2>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
+                <div class="text-block text-center">
+                    <h3 class="section-subtitle">Uniek</h3>
+                    <p class="text-md leading-relaxed">${landingPageContent.isDitUniek || 'Onze aanpak is fundamenteel anders. We focussen op [specifiek uniek aspect], wat ons onderscheidt van elk ander aanbod op de markt. Dit is geen standaardoplossing.'}</p>
+                </div>
+                <div class="text-block text-center">
+                    <h3 class="section-subtitle">Eenvoudig</h3>
+                    <p class="text-md leading-relaxed">${landingPageContent.isDitSimpel || 'Je hoeft geen expert te zijn om van onze dienst te profiteren. We hebben alles zo simpel mogelijk gemaakt, zodat je direct aan de slag kunt zonder ingewikkelde procedures of verborgen stappen.'}</p>
+                </div>
+                <div class="text-block text-center">
+                    <h3 class="section-subtitle">Betrouwbaar</h3>
+                    <p class="text-md leading-relaxed">${landingPageContent.isDitVeilig || 'Jouw gemoedsrust is onze prioriteit. We garanderen [specifieke veiligheidsmaatregel/garantie], zodat je met volledig vertrouwen gebruik kunt maken van onze diensten. Geen verrassingen, alleen zekerheid.'}</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Onze Filosofie (Principes) Sectie -->
+        <section class="section-spacing bg-kr-primary text-kr-light">
+            <h2 class="section-title text-white">Onze Filosofie</h2>
+            <p class="text-lg leading-relaxed text-center max-w-2xl mx-auto">
+                ${landingPageContent.principes || 'Wij geloven sterk in [kernprincipe 1], [kernprincipe 2] en [kernprincipe 3]. Deze waarden vormen de basis van alles wat we doen en hoe we omgaan met onze klanten en partners. Het is onze toewijding aan deze principes die ons drijft om het beste te leveren.'}
+            </p>
+        </section>
+
+        <!-- Call to Action Footer Section -->
+        <section id="actie" class="section-spacing bg-kr-accent-green text-white text-center rounded-xl my-8">
+            <h2 class="text-3xl sm:text-4xl font-bold mb-6">Klaar om te beginnen?</h2>
+            <p class="text-lg sm:text-xl mb-10 max-w-2xl mx-auto">
+                ${landingPageContent.actie || 'Ontdek hoe eenvoudig het is om deel te worden van onze community. Wij staan klaar om al je vragen te beantwoorden en je op weg te helpen!'}
+            </p>
+            <a href="#" class="button-primary bg-white text-kr-accent-green hover:bg-gray-200">
+                Neem Contact Op!
+            </a>
+        </section>
+
+        <!-- Footer -->
+        <footer class="bg-kr-primary py-8 px-6 text-center text-gray-500">
+            <div class="container mx-auto max-w-4xl">
+                <p class="mb-2">&copy; ${new Date().getFullYear()} Jouw Bedrijf. Alle rechten voorbehouden.</p>
+                <p>Gemaakt met de Businessplan Generator.</p>
+            </div>
+        </footer>
+    </div>
+</body>
+</html>
+    `;
+
+    const blob = new Blob([htmlContent], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'landingspagina.html';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setModalMessage("De HTML-code voor je landingspagina is gedownload!");
+    setShowModal(true);
+  };
+
+  return (
+    <div className="text-center">
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6">10. Gegenereerde Landingspagina</h2>
+
+      <div className="mb-6 p-4 border border-blue-300 rounded-lg bg-blue-50 shadow-md">
+        <h3 className="text-xl font-semibold text-blue-700 mb-3">Preview van je Landingspagina Inhoud</h3>
+        {Object.keys(landingPageContent).length > 0 ? (
+          <div className="text-left">
+            <p className="font-semibold text-gray-800 mb-2">Bijdehante Belofte:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.bijdehanteBelofte}</p>
+            <p className="font-semibold text-gray-800 mb-2">Concrete Uitleg:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.concreteUitleg}</p>
+            <p className="font-semibold text-gray-800 mb-2">Is dit uniek?:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.isDitUniek}</p>
+            <p className="font-semibold text-gray-800 mb-2">Is dit simpel?:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.isDitSimpel}</p>
+            <p className="font-semibold text-gray-800 mb-2">Is dit veilig?:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.isDitVeilig}</p>
+            <p className="font-semibold text-gray-800 mb-2">Pijn:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.pijn}</p>
+            <p className="font-semibold text-gray-800 mb-2">Plezier:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.plezier}</p>
+            <p className="font-semibold text-gray-800 mb-2">Principes:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.principes}</p>
+            <p className="font-semibold text-gray-800 mb-2">Actie:</p>
+            <p className="text-gray-700 mb-4 whitespace-pre-wrap">{landingPageContent.actie}</p>
+          </div>
+        ) : (
+          <p className="text-gray-600 italic">Genereer eerst de landingspagina-inhoud op de vorige stap.</p>
+        )}
+        <button
+          onClick={downloadHtmlFile}
+          disabled={Object.keys(landingPageContent).length === 0}
+          className="mt-4 px-6 py-3 bg-green-600 text-white rounded-lg shadow-md hover:bg-green-700 transition-colors duration-300 font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          Download Landingspagina HTML
+        </button>
+        {Object.keys(landingPageContent).length === 0 && (
+          <p className="text-sm text-red-500 mt-2">Genereer eerst de landingspagina-inhoud op de vorige stap (Landingspagina Inhoud Genereren).</p>
+        )}
+      </div>
+    </div>
+  );
+};
+
+
+export default App;
