@@ -41,6 +41,12 @@ const App = () => {
   const [landingPageContent, setLandingPageContent] = useState({});
   // Nieuwe laadstatus voor het genereren van de landingspagina
   const [generatingLandingPage, setGeneratingLandingPage] = useState(false);
+  const [carouselRequest, setCarouselRequest] = useState({
+    blogUrl: 'https://bllthelabel.com/smartphone-verslaving-aanpakken/',
+    styleJson: `{\n  "typography": {\n    "quote_font": {\n      "family": "Lora",\n      "weight": "bold",\n      "color": "#E2D06B",\n      "effect": "subtle text-shadow, luxe gold-foil appearance"\n    },\n    "branding_font": {\n      "family": "Inter",\n      "weight": "regular"\n    },\n    "italic_accent": {\n      "rule": "AI selects one key word per quote automatically",\n      "style": "italic"\n    }\n  }\n}`
+  });
+  const [carouselOutput, setCarouselOutput] = useState(null);
+  const [generatingCarousel, setGeneratingCarousel] = useState(false);
 
   // Stappen van het businessplan
   const steps = [
@@ -54,7 +60,8 @@ const App = () => {
     { name: 'Uitvoering & Tijdlijn', component: UitvoeringEnTijdlijnStep, key: 'uitvoeringEnTijdlijn' },
     { name: 'Jouw Businessplan', component: PlanOverzichtStep, key: 'planOverzicht' },
     { name: 'Landingspagina Inhoud', component: LandingPageGeneratorStep, key: 'landingPageContent' },
-    { name: 'Gegenereerde Landingspagina', component: GeneratedLandingPageStep, key: 'generatedLandingPage' }, // Nieuwe laatste stap
+    { name: 'Gegenereerde Landingspagina', component: GeneratedLandingPageStep, key: 'generatedLandingPage' },
+    { name: 'Carousel Tool', component: CarouselGeneratorStep, key: 'carouselTool' },
   ];
 
   // Effect voor Firebase initialisatie en authenticatie
@@ -479,6 +486,46 @@ const App = () => {
     }
   };
 
+
+  const generateCarouselFromBlog = async () => {
+    if (!carouselRequest.blogUrl.trim()) return;
+    setGeneratingCarousel(true);
+    setModalMessage('Carousel wordt gegenereerd...');
+    setShowModal(true);
+
+    const prompt = `Maak een Instagram carousel in het Nederlands op basis van deze blogpost URL: ${carouselRequest.blogUrl}.
+
+Gebruik deze stijlinstructies als JSON:
+${carouselRequest.styleJson}
+
+Output als JSON met velden:
+- title
+- slides: array van 8 objecten met {slide, heading, body, visual_prompt, italic_word}
+- caption
+- hashtags (array)
+- design_notes`;
+
+    const payload = { contents: [{ role: 'user', parts: [{ text: prompt }] }] };
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=`;
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const result = await response.json();
+      const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+      setCarouselOutput(text ? JSON.parse(text) : null);
+      setModalMessage('Carousel gegenereerd!');
+    } catch (error) {
+      console.error('Carousel generatie fout:', error);
+      setModalMessage('Carousel kon niet worden gegenereerd.');
+    } finally {
+      setShowModal(true);
+      setGeneratingCarousel(false);
+    }
+  };
+
   // Functie om naar de volgende stap te gaan
   const nextStep = () => {
     if (currentStep === 0) { // Als op de pitch stap
@@ -551,13 +598,17 @@ const App = () => {
                   ? landingPageContent
                   : currentStepKey === 'generatedLandingPage'
                     ? landingPageContent
-                    : planData[currentStepKey]
+                    : currentStepKey === 'carouselTool'
+                      ? { ...carouselRequest, output: carouselOutput }
+                      : planData[currentStepKey]
             }
             onUpdate={(data) => {
               if (currentStepKey === 'userPitch') {
                 setPitchText(data.pitchText);
               } else if (currentStepKey === 'landingPageContent') {
                 setLandingPageContent(data);
+              } else if (currentStepKey === 'carouselTool') {
+                setCarouselRequest(prev => ({ ...prev, ...data }));
               } else {
                 updatePlanData(currentStepKey, data);
               }
@@ -575,6 +626,8 @@ const App = () => {
             generatingLandingPage={generatingLandingPage} // Geef de nieuwe laadstatus door
             setModalMessage={setModalMessage} // Geef door aan de GeneratedLandingPageStep
             setShowModal={setShowModal} // Geef door aan de GeneratedLandingPageStep
+            generateCarouselFromBlog={generateCarouselFromBlog}
+            generatingCarousel={generatingCarousel}
           />
         </div>
 
@@ -584,7 +637,7 @@ const App = () => {
             <button
               onClick={prevStep}
               className="px-6 py-3 bg-gray-600 text-white rounded-lg shadow-md hover:bg-gray-700 transition-colors duration-300 flex-1 font-semibold"
-              disabled={generatingPlan || generatingLandingPage} // Schakel uit tijdens het genereren
+              disabled={generatingPlan || generatingLandingPage || generatingCarousel} // Schakel uit tijdens het genereren
             >
               Vorige
             </button>
@@ -593,7 +646,7 @@ const App = () => {
             <button
               onClick={nextStep}
               className={`px-6 py-3 bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 transition-colors duration-300 ${currentStep === 0 ? 'flex-grow' : 'flex-1'} font-semibold`}
-              disabled={generatingPlan || generatingLandingPage} // Schakel uit tijdens het genereren
+              disabled={generatingPlan || generatingLandingPage || generatingCarousel} // Schakel uit tijdens het genereren
             >
               {currentStep === 0 ? (generatingPlan ? 'Genereren...' : 'Genereer Plan') : 'Volgende'}
             </button>
@@ -1270,5 +1323,32 @@ const GeneratedLandingPageStep = ({ data, setModalMessage, setShowModal }) => {
   );
 };
 
+
+
+const CarouselGeneratorStep = ({ data, onUpdate, generateCarouselFromBlog, generatingCarousel }) => {
+  const downloadCarousel = () => {
+    if (!data.output) return;
+    const blob = new Blob([JSON.stringify(data.output, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'instagram-carousel.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div>
+      <h2 className="text-2xl font-semibold text-gray-800 mb-6 text-center">Carousel Tool</h2>
+      <InputField label="Blog URL" value={data.blogUrl || ''} onChange={(val) => onUpdate({ blogUrl: val })} />
+      <InputField label="Style JSON" type="textarea" rows={12} value={data.styleJson || ''} onChange={(val) => onUpdate({ styleJson: val })} />
+      <div className="flex gap-3">
+        <button onClick={generateCarouselFromBlog} disabled={generatingCarousel} className="px-6 py-3 bg-purple-700 text-white rounded-lg">{generatingCarousel ? 'Genereren...' : 'Genereer Carousel'}</button>
+        <button onClick={downloadCarousel} disabled={!data.output} className="px-6 py-3 bg-gray-700 text-white rounded-lg disabled:opacity-50">Download JSON</button>
+      </div>
+      {data.output && <pre className="mt-4 p-4 bg-gray-100 rounded-lg text-xs overflow-auto max-h-96">{JSON.stringify(data.output, null, 2)}</pre>}
+    </div>
+  );
+};
 
 export default App;
